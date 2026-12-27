@@ -68,7 +68,9 @@ class Store:
 
     # ---------- persistence ----------
     def _empty(self):
-        return {"version": SCHEMA_VERSION, "settings": copy.deepcopy(DEFAULT_SETTINGS), "logs": []}
+        settings = copy.deepcopy(DEFAULT_SETTINGS)
+        settings["widget_list_view"] = True  # new data never needs the 1.1 widget migration
+        return {"version": SCHEMA_VERSION, "settings": settings, "logs": []}
 
     def _load(self):
         if not os.path.exists(self.path):
@@ -87,6 +89,11 @@ class Store:
         settings = doc.setdefault("settings", {})
         for k, v in DEFAULT_SETTINGS.items():
             settings.setdefault(k, copy.deepcopy(v))
+        if not settings.get("widget_list_view"):
+            # 1.1: widgets show the list of all logs by default.
+            for w in settings["widgets"]:
+                w["size"] = "list"
+            settings["widget_list_view"] = True
         for log in doc.setdefault("logs", []):
             log.setdefault("id", new_id())
             log.setdefault("title", "Untitled log")
@@ -365,7 +372,7 @@ class Store:
     def widgets(self):
         return self.settings["widgets"]
 
-    def add_widget(self, log_id, size="medium", x=None, y=None):
+    def add_widget(self, log_id, size="list", x=None, y=None):
         w = {"id": new_id(), "log_id": log_id, "size": size, "x": x, "y": y, "locked": False}
         self.settings["widgets"].append(w)
         self.changed("widgets")

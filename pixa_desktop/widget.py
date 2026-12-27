@@ -1,26 +1,39 @@
 """The desktop widget: a borderless card that sits on the desktop below other windows.
 
 Drag it anywhere to move it (position is remembered), click a pixel to fill that day,
-right-click for options. Each widget shows one log, like Pixa's home-screen widgets.
+right-click for options. The default view lists every log of the year with its last week;
+the single-log views mirror Pixa's home-screen widgets.
 """
 
 import datetime as dt
 
 from gi.repository import Gdk, GLib, Gtk
 
+from . import stats
 from .day_editor import PopupEditor
-from .drawing import THEMES, GridLayout, draw_pixel, day_colors, rounded_rect, set_color, text
+from .drawing import THEMES, GridLayout, draw_pixel, day_colors, rounded_rect, set_color, text, text_width
 from .stats import MONTH_NAMES
 from .store import today
 
 SIZES = {
-    # name: (card width, card height, label)
+    # name: (card width, card height, label); the list's height follows the number of logs
+    "list": (380, None, "List — all your logs"),
     "small": (172, 172, "Small — today"),
     "medium": (340, 172, "Medium — last 6 months"),
     "large": (520, 196, "Large — whole year, last 5 days"),
     "year": (330, 600, "Year — full year in pixels"),
 }
+DEFAULT_SIZE = "list"
 SHADOW = 14  # transparent margin for the soft shadow
+
+# List view geometry
+LIST_HEAD = 58  # title + date
+LIST_DAYS_ROW = 18  # weekday letters above the pixel columns
+LIST_ROW = 32
+LIST_FOOT = 14
+LIST_DAYS = 7
+LIST_CELL = 20
+LIST_GAP = 4
 
 
 def window_months(size, now):
@@ -76,10 +89,12 @@ class DesktopWidget(Gtk.Window):
         self.add(self.area)
         self.connect("configure-event", self._configured)
         self._press_at = None
-        self._hover = None
+        self._hover = None  # (log id, day)
         self._save_src = None
         self._editor = None
         self.layout = None
+        self._cells = []  # list view hit boxes: (x, y, w, h, log id, day)
+        self._titles = []  # list view title hit boxes: (x, y, w, h, log id)
         self.apply_size()
         if config.get("x") is not None and config.get("y") is not None:
             self.move(config["x"], config["y"])
@@ -97,6 +112,11 @@ class DesktopWidget(Gtk.Window):
         return {}
 
     @property
+    def size(self):
+        s = self.config.get("size", DEFAULT_SIZE)
+        return s if s in SIZES else DEFAULT_SIZE
+
+    @property
     def log(self):
         log = self.store.log(self.config.get("log_id"))
         if log is None:
@@ -105,23 +125,34 @@ class DesktopWidget(Gtk.Window):
             log = logs[0] if logs else None
         return log
 
+    def list_logs(self):
+        return self.store.logs_for_year(today().year)
+
+    def card_size(self):
+        cw, ch = SIZES[self.size][:2]
+        if ch is None:
+            n = max(1, len(self.list_logs()))
+            ch = LIST_HEAD + LIST_DAYS_ROW + n * LIST_ROW + LIST_FOOT
+        return cw, ch
+
     def _default_position(self):
         geo = self.get_screen().get_display().get_primary_monitor() or \
             self.get_screen().get_display().get_monitor(0)
         g = geo.get_geometry()
-        index = [w["id"] for w in self.store.widgets()].index(self.wid) if self.wid in \
-            [w["id"] for w in self.store.widgets()] else 0
+        ids = [w["id"] for w in self.store.widgets()]
+        index = ids.index(self.wid) if self.wid in ids else 0
         w, h = self.get_size()
         return g.x + g.width - w - 40, g.y + 60 + index * (h + 10)
 
     def apply_size(self):
-        cw, ch = SIZES.get(self.config.get("size", "medium"), SIZES["medium"])[:2]
+        cw, ch = self.card_size()
         self.area.set_size_request(cw + 2 * SHADOW, ch + 2 * SHADOW)
         self.resize(cw + 2 * SHADOW, ch + 2 * SHADOW)
 
     def refresh(self, what=None):
         self.theme = self.app.theme
-        if what == "widgets":
+        # Logs being added or removed changes the list's height.
+        if what in ("widgets", "logs", "all"):
             self.apply_size()
         self.area.queue_draw()
 
@@ -133,8 +164,8 @@ class DesktopWidget(Gtk.Window):
     # ---------- drawing ----------
     def _draw(self, area, cr):
         t = THEMES[self.theme]
-        size = self.config.get("size", "medium")
-        cw, ch = SIZES.get(size, SIZES["medium"])[:2]
+        size = self.size
+        cw, ch = self.card_size()
         x0 = y0 = SHADOW
         cr.save()
         cr.set_operator(0)  # CLEAR
@@ -152,9 +183,12 @@ class DesktopWidget(Gtk.Window):
         set_color(cr, t["card"])
         cr.fill()
 
-        log = self.log
         now = today()
         self.layout = None
+        if size == "list":
+            self._draw_list(cr, t, x0, y0, cw, ch, now)
+            return
+        log = self.log
         if log is None:
             text(cr, "Pixa", x0 + 18, y0 + 34, 17, t["text"], weight="bold")
             text(cr, "Right-click → Open Pixa", x0 + 18, y0 + 62, 12, t["sub"])
@@ -165,8 +199,9 @@ class DesktopWidget(Gtk.Window):
         if log["year"] != now.year:
             text(cr, str(log["year"]), x0 + cw - 18, y0 + 32, 12, t["sub"], align="right")
 
+        hover = self._hover[1] if self._hover and self._hover[0] == log["id"] else None
         if size == "small":
-            self._draw_small(cr, log, t, x0, y0, cw, ch, now)
+            self._draw_small(cr, log, t, x0, y0, cw, ch, now, hover)
             return
         if size == "year":
             months, days = list(range(1, 13)), list(range(1, 32))
@@ -180,15 +215,59 @@ class DesktopWidget(Gtk.Window):
             gx, gy, gw, gh = x0 + 14, y0 + 44, cw - 28, ch - 56
             g = GridLayout(log["year"], months, days, gx, gy, gw, gh, square=False)
             g.x0 = gx + (gw - g.width) / 2
-        g.draw(cr, log, t, now, highlight=log.get("highlight"), hover=self._hover)
+        g.draw(cr, log, t, now, highlight=log.get("highlight"), hover=hover)
         self.layout = g
 
-    def _draw_small(self, cr, log, t, x0, y0, cw, ch, now):
+    def _draw_list(self, cr, t, x0, y0, cw, ch, now):
+        """Every log of the year: title, the last seven days (today outlined) and the current streak."""
+        self._cells, self._titles = [], []
+        text(cr, "Today", x0 + 18, y0 + 32, 17, t["text"], weight="bold")
+        text(cr, now.strftime("%a %-d %b"), x0 + cw - 18, y0 + 32, 12, t["sub"], align="right")
+        logs = self.list_logs()
+        if not logs:
+            text(cr, f"No logs for {now.year} yet.", x0 + 18, y0 + LIST_HEAD + 10, 12, t["sub"])
+            text(cr, "Right-click → Open Pixa to create one.", x0 + 18, y0 + LIST_HEAD + 28, 12, t["sub"])
+            return
+        streak_w = 44
+        strip_w = LIST_DAYS * LIST_CELL + (LIST_DAYS - 1) * LIST_GAP
+        sx = x0 + cw - 18 - streak_w - strip_w
+        days = [now - dt.timedelta(days=LIST_DAYS - 1 - i) for i in range(LIST_DAYS)]
+        ly = y0 + LIST_HEAD
+        for i, d in enumerate(days):
+            cx = sx + i * (LIST_CELL + LIST_GAP) + LIST_CELL / 2
+            text(cr, d.strftime("%a")[0], cx, ly + 7, 9.5, t["text"] if d == now else t["sub"],
+                 weight="bold" if d == now else "normal", align="center", valign="middle")
+        title_w = sx - (x0 + 18) - 10
+        for r, log in enumerate(logs):
+            ry = ly + LIST_DAYS_ROW + r * LIST_ROW
+            cy = ry + (LIST_ROW - LIST_CELL) / 2
+            title = log["title"]
+            while len(title) > 1 and text_width(cr, title, 13) > title_w:
+                title = title[:-2] + "…"
+            text(cr, title, x0 + 18, cy + LIST_CELL / 2, 13, t["text"], valign="middle")
+            self._titles.append((x0 + 10, ry, title_w + 8, LIST_ROW, log["id"]))
+            for i, d in enumerate(days):
+                x = sx + i * (LIST_CELL + LIST_GAP)
+                colors = day_colors(log, d, log.get("highlight")) if d.year == log["year"] else []
+                if d == now:
+                    outline = t["outline"]
+                elif self._hover == (log["id"], d):
+                    outline = t["sub"]
+                else:
+                    outline = None
+                draw_pixel(cr, x, cy, LIST_CELL, LIST_CELL, colors, t["empty"], outline=outline, outline_w=1.6)
+                if d.year == log["year"]:
+                    self._cells.append((x, cy, LIST_CELL, LIST_CELL, log["id"], d))
+            cur = stats.streaks(log)[0]
+            if cur:
+                text(cr, f"🔥{cur}", x0 + cw - 18, cy + LIST_CELL / 2, 12, t["text"], align="right", valign="middle")
+
+    def _draw_small(self, cr, log, t, x0, y0, cw, ch, now, hover):
         size = 74
         x, y = x0 + 18, y0 + 50
         colors = day_colors(log, now, log.get("highlight")) if log["year"] == now.year else []
         draw_pixel(cr, x, y, size, size, colors, t["empty"], radius=16,
-                   outline=t["outline"] if self._hover == now else None, outline_w=2)
+                   outline=t["outline"] if hover == now else None, outline_w=2)
         text(cr, now.strftime("%a"), x + size + 14, y + 22, 13, t["sub"])
         text(cr, str(now.day), x + size + 14, y + 52, 30, t["text"], weight="bold")
         text(cr, MONTH_NAMES[now.month - 1][:3], x + size + 14, y + 72, 13, t["sub"])
@@ -203,19 +282,36 @@ class DesktopWidget(Gtk.Window):
         self._small_rect = (x, y, size, size)
 
     # ---------- interaction ----------
-    def _date_at(self, x, y):
-        size = self.config.get("size", "medium")
+    def _hit(self, x, y):
+        """(log, day) under the pointer, or None."""
+        size = self.size
+        if size == "list":
+            for cx, cy, w, h, lid, d in self._cells:
+                if cx <= x <= cx + w and cy <= y <= cy + h:
+                    return self.store.log(lid), d
+            return None
+        log = self.log
+        if log is None:
+            return None
         if size == "small":
             r = getattr(self, "_small_rect", None)
-            if r and r[0] <= x <= r[0] + r[2] and r[1] <= y <= r[1] + r[3]:
-                return today()
+            if r and r[0] <= x <= r[0] + r[2] and r[1] <= y <= r[1] + r[3] and log["year"] == today().year:
+                return log, today()
             return None
         if self.layout:
             d = self.layout.date_at(x, y)
-            log = self.log
-            if d and log and d.year == log["year"]:
-                return d
+            if d and d.year == log["year"]:
+                return log, d
         return None
+
+    def _title_at(self, x, y):
+        if self.size == "list":
+            for tx, ty, w, h, lid in self._titles:
+                if tx <= x <= tx + w and ty <= y <= ty + h:
+                    return lid
+            return None
+        log = self.log
+        return log["id"] if log is not None and y < SHADOW + 44 else None
 
     def _press(self, area, ev):
         if ev.type != Gdk.EventType.BUTTON_PRESS:
@@ -234,9 +330,10 @@ class DesktopWidget(Gtk.Window):
                 self._press_at = None
                 self.begin_move_drag(1, int(rx), int(ry), t)
             return True
-        d = self._date_at(ev.x, ev.y)
-        if d != self._hover:
-            self._hover = d
+        hit = self._hit(ev.x, ev.y)
+        hover = (hit[0]["id"], hit[1]) if hit else None
+        if hover != self._hover:
+            self._hover = hover
             self.area.queue_draw()
         return False
 
@@ -249,14 +346,15 @@ class DesktopWidget(Gtk.Window):
         if ev.button != 1 or not self._press_at:
             return False
         self._press_at = None
-        d = self._date_at(ev.x, ev.y)
-        log = self.log
-        if d and log:
-            if d > today():
-                return True
-            self.open_editor(log, d, ev.x_root + 12, ev.y_root - 40)
-        elif ev.type == Gdk.EventType.BUTTON_RELEASE and log is not None and ev.y < SHADOW + 44:
-            self.app.show_main(log_id=log["id"])
+        hit = self._hit(ev.x, ev.y)
+        if hit:
+            log, d = hit
+            if d <= today():
+                self.open_editor(log, d, ev.x_root + 12, ev.y_root - 40)
+            return True
+        lid = self._title_at(ev.x, ev.y)
+        if lid:
+            self.app.show_main(log_id=lid)
         return True
 
     def open_editor(self, log, day, x, y):
@@ -290,35 +388,37 @@ class DesktopWidget(Gtk.Window):
             menu.append(mi)
             return mi
 
-        log = self.log
+        is_list = self.size == "list"
+        log = None if is_list else self.log
         item("Open Pixa", lambda: self.app.show_main(log_id=log["id"] if log else None))
         if log and log["year"] == today().year:
             item("Fill today…", lambda: self.open_editor(log, today(), ev.x_root, ev.y_root))
         menu.append(Gtk.SeparatorMenuItem())
 
-        logs_item = Gtk.MenuItem(label="Show log")
-        sub = Gtk.Menu()
-        group = None
-        for year in reversed(self.store.years()):
-            for l in self.store.logs_for_year(year):
-                mi = Gtk.RadioMenuItem.new_with_label_from_widget(group, f"{l['title']}  ({year})")
-                group = group or mi
-                mi.set_active(log is not None and l["id"] == log["id"])
-                mi.connect("toggled", lambda m, lid=l["id"]: m.get_active() and
-                           self.store.update_widget(self.wid, log_id=lid))
-                sub.append(mi)
-        if not self.store.logs:
-            sub.append(Gtk.MenuItem(label="(no logs yet)"))
-        logs_item.set_submenu(sub)
-        menu.append(logs_item)
+        if not is_list:
+            logs_item = Gtk.MenuItem(label="Show log")
+            sub = Gtk.Menu()
+            group = None
+            for year in reversed(self.store.years()):
+                for l in self.store.logs_for_year(year):
+                    mi = Gtk.RadioMenuItem.new_with_label_from_widget(group, f"{l['title']}  ({year})")
+                    group = group or mi
+                    mi.set_active(log is not None and l["id"] == log["id"])
+                    mi.connect("toggled", lambda m, lid=l["id"]: m.get_active() and
+                               self.store.update_widget(self.wid, log_id=lid))
+                    sub.append(mi)
+            if not self.store.logs:
+                sub.append(Gtk.MenuItem(label="(no logs yet)"))
+            logs_item.set_submenu(sub)
+            menu.append(logs_item)
 
-        size_item = Gtk.MenuItem(label="Size")
+        size_item = Gtk.MenuItem(label="View")
         sub = Gtk.Menu()
         group = None
         for key, (_, _, label) in SIZES.items():
             mi = Gtk.RadioMenuItem.new_with_label_from_widget(group, label)
             group = group or mi
-            mi.set_active(self.config.get("size") == key)
+            mi.set_active(self.size == key)
             mi.connect("toggled", lambda m, k=key: m.get_active() and self.store.update_widget(self.wid, size=k))
             sub.append(mi)
         size_item.set_submenu(sub)
@@ -335,3 +435,4 @@ class DesktopWidget(Gtk.Window):
         item("Quit Pixa Desktop", self.app.quit)
         menu.show_all()
         menu.popup_at_pointer(ev)
+

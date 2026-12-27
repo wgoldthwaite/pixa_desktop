@@ -72,6 +72,19 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(new["days"], {})
         self.assertEqual([k["name"] for k in new["keys"]], [k["name"] for k in self.log["keys"]])
 
+    def test_widgets_default_to_list_and_old_widgets_migrate_once(self):
+        w = self.store.add_widget(self.log["id"])
+        self.assertEqual(w["size"], "list")
+        self.store.update_widget(w["id"], size="year")
+        self.assertEqual(Store(self.path).widgets()[0]["size"], "year")  # user choice survives reload
+        with open(self.path) as fh:
+            doc = json.load(fh)
+        del doc["settings"]["widget_list_view"]  # a data file from before the list view
+        doc["settings"]["widgets"][0]["size"] = "medium"
+        with open(self.path, "w") as fh:
+            json.dump(doc, fh)
+        self.assertEqual(Store(self.path).widgets()[0]["size"], "list")
+
     def test_delete_log_removes_its_widgets(self):
         self.store.add_widget(self.log["id"])
         self.store.delete_log(self.log["id"])

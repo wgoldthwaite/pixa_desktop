@@ -38,6 +38,8 @@ class DayEditor(Gtk.Box):
         flow = Gtk.FlowBox()
         flow.set_selection_mode(Gtk.SelectionMode.NONE)
         flow.set_max_children_per_line(3 if compact else 2)
+        # A fixed column count keeps GTK from sizing the window for a one-column layout.
+        flow.set_min_children_per_line(min(len(log["keys"]), 3 if compact else 2) or 1)
         flow.set_row_spacing(6)
         flow.set_column_spacing(6)
         flow.set_homogeneous(True)

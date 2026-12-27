@@ -33,21 +33,25 @@ To uninstall, run `./uninstall.sh` (it keeps your logs; add `--purge` to delete 
 
 ## The desktop widget
 
+By default the widget lists **every log of the current year**. Each row shows the log's name, its last
+7 days as pixels (today outlined), and the current streak 🔥. Adding or deleting a log grows or shrinks
+the widget.
+
 | Action | How |
 | --- | --- |
 | Move it | Drag it anywhere. The position is remembered. |
 | Fill a day | Click a pixel and choose up to 4 keys, a note and a photo |
-| Open the app on that log | Click the widget's title |
-| Options | Right-click: choose a log, change the size, lock the position, add another widget, remove it |
+| Open a log in the app | Click its name |
+| Options | Right-click: change the view, lock the position, add another widget, remove it |
 
-Widget sizes (like Pixa's home-screen widgets):
+Other views (right-click → *View*) show a single log, like Pixa's home-screen widgets:
 
 - **Small**: today's square, plus the last 7 days
 - **Medium**: the last 5 days of the last 6 months
 - **Large**: the last 5 days of every month
 - **Year**: the full 12 × 31 year in pixels
 
-You can place as many widgets as you like, each showing a different log
+You can place as many widgets as you like
 (**Profile → Desktop widgets**, or right-click → *Add another widget*).
 
 ## Features

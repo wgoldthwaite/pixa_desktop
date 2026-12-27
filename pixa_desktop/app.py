@@ -79,7 +79,7 @@ class PixaApp(Gtk.Application):
             self.store.create_log(tpl["title"], today().year, template_keys(tpl))
         if not s["widgets"]:
             self.store.add_widget(self.store.logs_for_year(today().year)[0]["id"]
-                                  if self.store.logs_for_year(today().year) else None, "medium")
+                                  if self.store.logs_for_year(today().year) else None)
         s["initialized"] = True
         self.store.save()
 
@@ -117,7 +117,7 @@ class PixaApp(Gtk.Application):
         if log_id is None:
             logs = self.store.logs_for_year(today().year) or self.store.logs
             log_id = logs[0]["id"] if logs else None
-        self.store.add_widget(log_id, "medium")
+        self.store.add_widget(log_id)
         if self.window:
             self.window.show_toast("Widget added to your desktop")
 

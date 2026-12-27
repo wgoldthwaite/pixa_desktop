@@ -1077,7 +1077,8 @@ class ProfilePage(Page):
         head.pack_start(ui.label("Desktop widgets", ("h2",)), False, False, 0)
         head.pack_end(ui.button("＋ Add widget", ("pill",), lambda: app.add_widget(None)), False, False, 0)
         c.add(head)
-        c.add(ui.label("Drag a widget to move it. Click a pixel to fill that day; right-click for options.",
+        c.add(ui.label("Drag a widget to move it. Click a pixel to fill that day, a log's name to open it; "
+                       "right-click for options.",
                        ("sub", "small"), wrap=True))
         if not self.store.widgets():
             c.add(ui.label("No widgets on the desktop.", ("sub",)))
@@ -1088,11 +1089,15 @@ class ProfilePage(Page):
                 logs.append(l["id"], f"{l['title']} ({l['year']})")
             logs.set_active_id(w.get("log_id"))
             logs.connect("changed", lambda cb, wid=w["id"]: self.store.update_widget(wid, log_id=cb.get_active_id()))
+            is_list = w.get("size", "list") == "list"
+            logs.set_sensitive(not is_list)
+            if is_list:
+                logs.set_tooltip_text("The list view shows every log of the year")
             r.pack_start(logs, True, True, 0)
             size = Gtk.ComboBoxText()
             for k, (_, _, lab) in SIZES.items():
                 size.append(k, lab.split(" — ")[0])
-            size.set_active_id(w.get("size", "medium"))
+            size.set_active_id(w.get("size", "list"))
             size.connect("changed", lambda cb, wid=w["id"]: self.store.update_widget(wid, size=cb.get_active_id()))
             r.pack_start(size, False, False, 0)
             lock = Gtk.ToggleButton(label="Locked" if w.get("locked") else "Movable")
